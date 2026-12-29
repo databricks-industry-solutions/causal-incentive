@@ -1,0 +1,56 @@
+# Run the whole accelerator end to end as a serverless Lakeflow Job:
+#
+#   databricks bundle deploy --profile <profile>
+#   databricks bundle run causal_incentive --profile <profile>
+#
+# Override the Unity Catalog location for the registered models with --var, e.g.
+#   --var catalog=my_catalog --var schema=causal_incentive
+bundle:
+  name: causal-incentive
+
+variables:
+  catalog:
+    description: Catalog for the registered models (created if it doesn't exist and you have permission)
+    default: causal_solacc
+  schema:
+    description: Schema for the registered models (created if it doesn't exist)
+    default: ${workspace.current_user.short_name}
+
+targets:
+  default:
+    default: true
+
+resources:
+  jobs:
+    causal_incentive:
+      name: causal-incentive
+      # STANDARD: an on-demand demo run with no deadline; cheaper than PERFORMANCE_OPTIMIZED.
+      performance_target: STANDARD
+      max_concurrent_runs: 1
+      # 04_refutation alone takes ~35-55 min on serverless (repeated DML re-fits).
+      timeout_seconds: 14400
+      parameters:
+        - {name: catalog, default: "${var.catalog}"}
+        - {name: schema, default: "${var.schema}"}
+      # Every task runs on serverless compute (no cluster settings). The notebooks install
+      # requirements.txt with %pip on top of serverless environment version 6.
+      tasks:
+        - task_key: intro
+          notebook_task:
+            notebook_path: ./00_intro.ipynb
+        - task_key: causal_discovery
+          depends_on: [{task_key: intro}]
+          notebook_task:
+            notebook_path: ./01_causal_discovery.ipynb
+        - task_key: identification_estimation
+          depends_on: [{task_key: causal_discovery}]
+          notebook_task:
+            notebook_path: ./02_identification_estimation.ipynb
+        - task_key: promotional_offer_recommender
+          depends_on: [{task_key: identification_estimation}]
+          notebook_task:
+            notebook_path: ./03_promotional_offer_recommender.ipynb
+        - task_key: refutation
+          depends_on: [{task_key: promotional_offer_recommender}]
+          notebook_task:
+            notebook_path: ./04_refutation.ipynb

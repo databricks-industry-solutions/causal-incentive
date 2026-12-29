@@ -1,4 +1,9 @@
 dowhy==0.14
-causal-learn==0.1.4.7
-econml==0.16.0
-pygraphviz==1.13
+# econml publishes no Linux aarch64 wheels and its sdist fails to compile there with numpy 2.x.
+# Serverless compute can run on aarch64, so there we build the same release from its git tag (~1 min).
+econml==0.17.1 ; platform_machine != "aarch64"
+econml @ git+https://github.com/py-why/EconML@v0.17.1 ; platform_machine == "aarch64"
+causal-learn==0.1.4.9
+pygraphviz==2.0.4
+mlflow==3.19.0
+seaborn==0.13.2
