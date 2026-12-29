@@ -22,22 +22,26 @@ mlflow.set_registry_uri("databricks-uc")
 
 # COMMAND ----------
 
-# Create catalog and schema for model registration
-email = spark.sql('select current_user() as user').collect()[0]['user']
-db = email.split('@')[0].replace('.', '_')
+# Unity Catalog location for the registered models. Set the widgets (or the job
+# parameters) to use another catalog/schema, e.g. if you can't create catalogs.
+username = spark.sql("SELECT current_user()").first()[0]
+dbutils.widgets.text("catalog", "causal_solacc", "Catalog")
+dbutils.widgets.text("schema", username.split("@")[0].replace(".", "_").replace("-", "_"), "Schema")
+catalog = dbutils.widgets.get("catalog")
+db = dbutils.widgets.get("schema")
 
-# Try to create and use the preferred catalog; otherwise use the workspace default
-catalog = "causal_solacc"
-try:
-    _ = spark.sql(f"CREATE CATALOG IF NOT EXISTS {catalog}")
-    _ = spark.sql(f"USE CATALOG {catalog}")
-except Exception as e:
-    print(f"Warning: Could not create/use catalog '{catalog}': {e}")
-    # Use the workspace's current default catalog (already active, no USE CATALOG needed)
-    catalog = spark.sql("SELECT current_catalog()").collect()[0][0]
-    print(f"Using current default catalog: {catalog}")
-
-_ = spark.sql(f"CREATE SCHEMA IF NOT EXISTS {catalog}.{db}")
+# Only try to create the catalog if it doesn't exist: CREATE CATALOG IF NOT EXISTS
+# needs the CREATE CATALOG privilege even when the catalog is already there.
+if not spark.sql(f"SHOW CATALOGS LIKE '{catalog}'").take(1):
+    try:
+        spark.sql(f"CREATE CATALOG IF NOT EXISTS `{catalog}`")
+    except Exception as e:
+        raise RuntimeError(
+            f"Catalog '{catalog}' doesn't exist and couldn't be created ({e}). "
+            "Set the 'catalog' widget to an existing catalog where you can create schemas."
+        ) from e
+spark.sql(f"CREATE SCHEMA IF NOT EXISTS `{catalog}`.`{db}`")
+print(f"Registering models in {catalog}.{db}")
 
 # COMMAND ----------
 
@@ -143,16 +147,35 @@ def to_pydot(G, labels, dpi=200):
 
     return pydot_g.to_string().replace("\n", " ")
 
+
+def draw_graph(causal_graph, dpi=100):
+    """Render the causal graph found by causal-learn as a PNG.
+
+    causal-learn's draw_pydot_graph() calls the Graphviz `dot` executable, which
+    isn't available on serverless compute. pygraphviz 2.x bundles the Graphviz
+    libraries, so we lay out the same DOT graph in-process instead.
+    """
+    import pygraphviz
+    from IPython.display import Image, display
+
+    names = [node.get_name() for node in causal_graph.G.get_nodes()]
+    dot_graph = pygraphviz.AGraph(string=to_pydot(causal_graph.G, labels=names, dpi=dpi))
+    display(Image(dot_graph.draw(format="png", prog="dot")))
+
 # COMMAND ----------
 
 # Utility methods related to setting up models for double machine learning (DML).
 
-# ignoring deprication warnings
-from numba.core.errors import NumbaDeprecationWarning, NumbaPendingDeprecationWarning
+# ignoring deprecation warnings (numba is only present on some runtimes)
 import warnings
 
-warnings.simplefilter("ignore", category=NumbaDeprecationWarning)
-warnings.simplefilter("ignore", category=NumbaPendingDeprecationWarning)
+try:
+    from numba.core.errors import NumbaDeprecationWarning, NumbaPendingDeprecationWarning
+
+    warnings.simplefilter("ignore", category=NumbaDeprecationWarning)
+    warnings.simplefilter("ignore", category=NumbaPendingDeprecationWarning)
+except ImportError:
+    pass
 
 # Generic ML imports
 from sklearn.pipeline import make_pipeline, Pipeline
@@ -228,15 +251,17 @@ class ModelWrapper(mlflow.pyfunc.PythonModel):
         return self._estimate._estimator_object.const_marginal_effect(model_input)
 
 
-def get_model_env():
-    """Capture the important libraries we need for logging the model."""
-    model_env = mlflow.pyfunc.get_default_conda_env()
-    model_env["dependencies"][-1]["pip"] += [
-        f"dowhy=={dowhy.__version__}",
-        f"econml=={econml.__version__}",
-        f"sklearn=={sklearn.__version__}",
+def get_model_pip_requirements():
+    """Pin the libraries needed to load and run the logged causal models."""
+    return [
+        f"mlflow=={get_version('mlflow')}",
+        f"dowhy=={get_version('dowhy')}",
+        f"econml=={get_version('econml')}",
+        f"scikit-learn=={get_version('scikit-learn')}",
+        f"pandas=={get_version('pandas')}",
+        f"numpy=={get_version('numpy')}",
+        f"cloudpickle=={get_version('cloudpickle')}",
     ]
-    return model_env
 
 
 def register_dowhy_model(model_name, model, estimand, estimate):
@@ -247,7 +272,7 @@ def register_dowhy_model(model_name, model, estimand, estimate):
     signature = ModelSignature(inputs=input_schema, outputs=output_schema)
     with mlflow.start_run(run_name=f"{model_name} run") as run:
         model_info = mlflow.pyfunc.log_model(
-            artifact_path="model",
+            name="model",
             python_model=ModelWrapper(
                 model=model,
                 estimand=estimand,
@@ -255,7 +280,7 @@ def register_dowhy_model(model_name, model, estimand, estimate):
             ),
             registered_model_name=model_name,
             signature=signature,
-            conda_env=get_model_env(),
+            pip_requirements=get_model_pip_requirements(),
         )
     return model_info
 
@@ -499,7 +524,6 @@ def generate_data():
 # Common configuration settings and data loading across all notebooks.
 
 # For running from a job, the experiment needs to be created in a workspace object.
-username = dbutils.notebook.entry_point.getDbutils().notebook().getContext().userName().get()
 experiment_name = "/Users/{}/incentive-effects-estimation".format(username)
 mlflow.set_experiment(experiment_name)
 

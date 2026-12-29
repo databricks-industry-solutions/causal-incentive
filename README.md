@@ -77,26 +77,59 @@ The following steps are executed in order to develop a Personalized Incentive Re
 
 
 This step is executed in the following notebook
-[01_causal_discovery](./01_Causal_Discovery.py)
+[01_causal_discovery](./01_causal_discovery.ipynb)
 
 
 2- Identification and Estimation:  this step finds the best way of isolating each of the incentives influences using the network defined in the previous step.  The isolation method determines which features need to be controlled when estimate the influence. A Causal ML method for estimation called [Double Machine Learning implemented](https://arxiv.org/abs/1608.00060) implmeneted at the [EconML package](https://econml.azurewebsites.net/spec/estimation/dml.html) is used to obtain an unbiased estimation.
 
 
 The following notebook implements this step:
-[02_identification_and_estimation]()
+[02_identification_estimation](./02_identification_estimation.ipynb)
 
 
 3- Personalized Incentive Recommender:  armed with the Causal ML influence estimators trained in the previous step, a composite model is developed to recommend the incentive or combination of incentives returning the highest profit based on basic characteristics of the customer.
 
 
 The Recommender is develop on the following notebook:
-[03_incentive_recommender]()
+[03_promotional_offer_recommender](./03_promotional_offer_recommender.ipynb)
 
 
 4- Tests (Model Refutation): in order to have a good level of confidence in a developed estimators,  different tests are applied.  The tests mainly consist in gradually injecting noise or distorting the dataset to capture the point in which the estimator is no longer valid
 
 This step is executing in the following notebook:
-[04_refutation]()
+[04_refutation](./04_refutation.ipynb)
 
-Important:  Please execute the “RUNME” notebook to prepare your Databricks environment for the notebooks mentioned above.  The “RUNME” notebook will create a new Databricks Workflow pointing to each of the notebook,  create a new job cluster to execute the workflow, and  Install all the dependency libraries.
+## How to run
+
+### Prerequisites
+- A Databricks workspace with Unity Catalog and **serverless compute** for notebooks and jobs.
+- Permission to create a schema (and optionally a catalog) and to register models in Unity Catalog.
+
+No cluster, init script or system packages are needed. Each notebook installs `requirements.txt` with `%pip` on top of the serverless environment (version 6). `pygraphviz` 2.x includes the Graphviz libraries, so the causal graphs render on serverless without `apt-get`. The notebooks also run on a classic cluster with Databricks Runtime 17.3 LTS ML or above.
+
+### Run the notebooks
+1. Clone this repository into a Databricks [Git folder](https://docs.databricks.com/aws/en/repos/).
+2. Open each notebook, attach it to **Serverless**, and run the notebooks in order: `00_intro` → `01_causal_discovery` → `02_identification_estimation` → `03_promotional_offer_recommender` → `04_refutation`.
+
+The models are registered in Unity Catalog under `<catalog>.<schema>`, set with the `catalog` and `schema` widgets:
+
+| Widget | Default |
+|--------|---------|
+| `catalog` | `causal_solacc` (created if it doesn't exist and you have permission) |
+| `schema` | your user name, e.g. `first_last` |
+
+If you can't create catalogs, set `catalog` to an existing catalog where you can create schemas. The MLflow experiment is created at `/Users/<you>/incentive-effects-estimation`.
+
+### Run everything as one job (optional)
+The repository includes a [Declarative Automation Bundle](https://docs.databricks.com/aws/en/dev-tools/bundles/) with a serverless job that runs all notebooks in order:
+
+```bash
+databricks bundle deploy --profile <profile> --var catalog=<catalog>
+databricks bundle run causal_incentive --profile <profile>
+```
+
+Use `--var schema=<schema>` to change the schema. Remove the job again with `databricks bundle destroy`.
+
+### Notes
+- `04_refutation` repeats the DML estimation many times and takes about 35–55 minutes on serverless; the other notebooks take a few minutes each.
+- `econml` has no wheels for Linux on ARM (aarch64), which serverless compute can run on. On aarch64, `requirements.txt` builds the same `econml` release from its GitHub tag (about a minute), so the compute needs network access to github.com.
